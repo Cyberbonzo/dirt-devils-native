@@ -1,0 +1,46 @@
+diff --git a/Src/Inputs/Inputs.cpp b/Src/Inputs/Inputs.cpp
+index 8bf107e..a3394c7 100644
+--- a/Src/Inputs/Inputs.cpp
++++ b/Src/Inputs/Inputs.cpp
+@@ -33,6 +33,7 @@
+ #include "InputSystem.h"
+ #include "InputTypes.h"
+ #include "Game.h"
++#include <cmath>
+ #include <cstdarg>
+ #include <vector>
+ #include <string>
+@@ -796,6 +797,24 @@ void CInputs::PrintInputs(const Game *game)
+ 	puts("");
+ }
+ 
++static UINT16 DirtDevilsRallySteering(UINT16 raw)
++{
++  constexpr int center = 128;
++  constexpr double deadZone = 3000.0 / 32767.0;
++  const int offset = static_cast<int>(raw) - center;
++  const int span = offset < 0 ? 128 : 127;
++  const double travel = std::abs(offset) / static_cast<double>(span);
++  if (travel <= deadZone)
++    return center;
++
++  const double x = (travel - deadZone) / (1.0 - deadZone);
++  // The stock steering calibration spans 0x30..0xD0 around 0x80.
++  constexpr int calibratedHalfRange = 0x50;
++  const double response = x * (0.25 + 0.75 * x);
++  const int magnitude = static_cast<int>(std::lround(calibratedHalfRange * response));
++  return static_cast<UINT16>(center + (offset < 0 ? -magnitude : magnitude));
++}
++
+ bool CInputs::Poll(const Game *game, unsigned dispX, unsigned dispY, unsigned dispW, unsigned dispH)
+ {
+ 	// Update the input system with the current display geometry
+@@ -812,6 +831,8 @@ bool CInputs::Poll(const Game *game, unsigned dispX, unsigned dispY, unsigned di
+ 		if ((*it)->IsUIInput() || ((*it)->gameFlags & gameFlags))
+ 			(*it)->Poll();
+ 	}
++	if (game && game->name == "dirtdvls")
++		steering->value = DirtDevilsRallySteering(steering->value);
+ 	return true;
+ }
+ 

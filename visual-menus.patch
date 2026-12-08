@@ -1,0 +1,529 @@
+diff --git a/Src/Graphics/New3D/New3D.cpp b/Src/Graphics/New3D/New3D.cpp
+index 42efc10..3fa837b 100644
+--- a/Src/Graphics/New3D/New3D.cpp
++++ b/Src/Graphics/New3D/New3D.cpp
+@@ -60,7 +60,7 @@ CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName) :
+ 	m_prev{{}},
+ 	m_prevTexCoords{{}},
+ 	m_vao(0),
+-	m_r3dShader(config),
++	m_r3dShader(config, gameName == "dirtdvls"),
+ 	m_r3dScrollFog(),
+ 	m_aaTarget(0)
+ {
+@@ -1724,7 +1724,7 @@ void CNew3D::CalcViewport(Viewport* vp)
+ 
+ 	vp->projectionMatrix.LoadIdentity();	// reset matrix
+ 
+-	if (m_wideScreen && (vp->vpX == 0) && (vp->vpWidth >= m_screenWidth - 1) && (vp->vpY == 0) && (vp->vpHeight >= m_screenHeight - 1)) {
++	if (m_wideScreen && (vp->vpX == 0) && (vp->vpWidth >= m_screenWidth - 1) && (vp->vpY == 0) && ((vp->vpHeight >= m_screenHeight - 1) || (m_gameName == "dirtdvls" && vp->vpHeight >= m_screenHeight * .65f))) {
+ 
+ 		/*
+ 		 * Compute aspect ratio correction factor. "Window" refers to the full GL
+diff --git a/Src/Graphics/New3D/R3DShader.cpp b/Src/Graphics/New3D/R3DShader.cpp
+index 29b060c..55c7bd7 100644
+--- a/Src/Graphics/New3D/R3DShader.cpp
++++ b/Src/Graphics/New3D/R3DShader.cpp
+@@ -28,8 +28,8 @@
+ 
+ namespace New3D {
+ 
+-R3DShader::R3DShader(const Util::Config::Node &config)
+-	: m_config(config)
++R3DShader::R3DShader(const Util::Config::Node &config, bool rallyFiltering)
++	: m_config(config), m_rallyFiltering(rallyFiltering)
+ {
+ 	m_shaderProgram		= 0;
+ 	m_vertexShader		= 0;
+@@ -98,7 +98,7 @@ bool R3DShader::LoadShader(const char* vertexShader, const char* fragmentShader)
+ 	m_vertexShader		= glCreateShader(GL_VERTEX_SHADER);
+ 	m_fragmentShader	= glCreateShader(GL_FRAGMENT_SHADER);
+ 
+-	const char* shaderArray[] = { fShader, fragmentShaderR3DCommon };
++	const char* shaderArray[] = { fShader, m_rallyFiltering ? "\n#define RALLY_FILTER 1\n" : "\n", fragmentShaderR3DCommon };
+ 
+ 	glShaderSource(m_vertexShader, 1, (const GLchar **)&vShader, nullptr);
+ 	glShaderSource(m_fragmentShader, (GLsizei)std::size(shaderArray), shaderArray, nullptr);
+diff --git a/Src/Graphics/New3D/R3DShader.h b/Src/Graphics/New3D/R3DShader.h
+index 21a55e0..bdbd611 100644
+--- a/Src/Graphics/New3D/R3DShader.h
++++ b/Src/Graphics/New3D/R3DShader.h
+@@ -32,7 +32,7 @@ namespace New3D {
+ class R3DShader
+ {
+ public:
+-	R3DShader(const Util::Config::Node &config);
++	R3DShader(const Util::Config::Node &config, bool rallyFiltering = false);
+ 
+ 	bool	LoadShader			(const char* vertexShader = nullptr, const char* fragmentShader = nullptr);
+ 	void	UnloadShader		();
+@@ -50,6 +50,7 @@ private:
+ 
+ 	// run-time config
+ 	const Util::Config::Node &m_config;
++	bool m_rallyFiltering;
+ 
+ 	// shader IDs
+ 	GLuint m_shaderProgram;
+diff --git a/Src/Graphics/New3D/R3DShaderCommon.h b/Src/Graphics/New3D/R3DShaderCommon.h
+index 5daaca0..0acd7e8 100644
+--- a/Src/Graphics/New3D/R3DShaderCommon.h
++++ b/Src/Graphics/New3D/R3DShaderCommon.h
+@@ -209,13 +209,27 @@ vec4 GetTextureValue()
+ {
+ 	float lod = -log2(gl_FragCoord.w * gl_FragCoord.w * fsLODBase);
+ 	float numLevels = floor(log2(min(float(baseTexInfo.z), float(baseTexInfo.w)))) - 1.0;	// r3d only generates down to 2:2 for square textures, otherwise its the min dimension
+-	float fLevel = clamp(lod, 0.0, numLevels);
++	#ifdef RALLY_FILTER
++    vec2 dx=dFdx(fsTexCoord), dy=dFdy(fsTexCoord);
++    vec2 extent=vec2(length(dx*vec2(baseTexInfo.zw)),length(dy*vec2(baseTexInfo.zw)));
++    float major=max(extent.x,extent.y);
++    float minor=min(extent.x,extent.y);
++    bool useTwoTaps = !alphaTest && !textureAlpha && major>1.25 && major>1.6*max(minor,.001);
++    vec2 offset=useTwoTaps ? .25*(extent.x>extent.y?dx:dy) : vec2(0.);
++    if(useTwoTaps) lod=max(log2(max(minor,major*.5)),lod-.65);
++    #else
++    vec2 offset=vec2(0.);
++    #endif
++    float fLevel = clamp(lod, 0.0, numLevels);
+ 
+ 	int iLevel = int(fLevel);
+ 
+ 	ivec2 tex1Pos = GetTexturePosition(iLevel, baseTexInfo.xy);
+ 	ivec2 tex1Size = GetTextureSize(iLevel, baseTexInfo.zw);
+-	vec4 tex1Data = texBiLinear(textureBank[texturePage], textureWrapMode, vec2(tex1Size), tex1Pos, fsTexCoord, iLevel);
++	vec4 tex1Data = texBiLinear(textureBank[texturePage], textureWrapMode, vec2(tex1Size), tex1Pos, fsTexCoord-offset, iLevel);
++    #ifdef RALLY_FILTER
++    if(useTwoTaps) tex1Data=.5*(tex1Data+texBiLinear(textureBank[texturePage],textureWrapMode,vec2(tex1Size),tex1Pos,fsTexCoord+offset,iLevel));
++    #endif
+ 
+ 	// init second texel with blank data to avoid any potentially undefined behavior
+ 	vec4 tex2Data = vec4(0.0);
+@@ -229,7 +243,10 @@ vec4 GetTextureValue()
+ 	{
+ 		ivec2 tex2Pos = GetTexturePosition(iLevel+1, baseTexInfo.xy);
+ 		ivec2 tex2Size = GetTextureSize(iLevel+1, baseTexInfo.zw);
+-		tex2Data = texBiLinear(textureBank[texturePage], textureWrapMode, vec2(tex2Size), tex2Pos, fsTexCoord, iLevel+1);
++		tex2Data = texBiLinear(textureBank[texturePage], textureWrapMode, vec2(tex2Size), tex2Pos, fsTexCoord-offset, iLevel+1);
++        #ifdef RALLY_FILTER
++        if(useTwoTaps) tex2Data=.5*(tex2Data+texBiLinear(textureBank[texturePage],textureWrapMode,vec2(tex2Size),tex2Pos,fsTexCoord+offset,iLevel+1));
++        #endif
+ 
+ 		blendFactor = ffL;
+ 	}
+diff --git a/Src/Graphics/Render2D.cpp b/Src/Graphics/Render2D.cpp
+index d14c996..85e8f4e 100644
+--- a/Src/Graphics/Render2D.cpp
++++ b/Src/Graphics/Render2D.cpp
+@@ -289,6 +289,7 @@
+ 
+ #include "Supermodel.h"
+ #include "Shader.h"
++#include "OSD/SDL/SDLIncludes.h"
+ #include "Shaders2D.h" // fragment and vertex shaders
+ 
+ /******************************************************************************
+@@ -323,7 +324,9 @@ void CRender2D::Setup2D(bool isBottom)
+ 
+ 	// Set up the viewport and orthogonal projection
+ 	bool stretchBottom = m_config["WideBackground"].ValueAs<bool>() && isBottom;
+-	if (!stretchBottom)
++	if (m_menu)
++		glViewport(0, 0, m_totalXPixels, m_totalYPixels);
++	else if (!stretchBottom)
+ 	{
+ 		glViewport(m_xOffset - m_correction, m_yOffset + m_correction, m_xPixels, m_yPixels); //Preserve aspect ratio of tile layer by constraining and centering viewport
+ 	}
+@@ -337,6 +340,9 @@ void CRender2D::DrawSurface(GLuint textureID)
+ 
+ 	m_drawShader.EnableShader();
+ 
++	glUniform1i(m_drawShader.uniformLocMap["layoutID"], m_menu);
++	glUniform1i(m_drawShader.uniformLocMap["foreground"], textureID == m_textureIDs[1]);
++	glUniform1f(m_drawShader.uniformLocMap["canvasWidth"], 384.0f * m_totalXPixels / m_totalYPixels);
+ 	glEnable			(GL_BLEND);
+ 	glBindVertexArray	(m_vao);
+ 	glActiveTexture		(GL_TEXTURE0); // texture unit 0
+@@ -358,6 +364,8 @@ void CRender2D::BeginFrame(void)
+ 
+ void CRender2D::PreRenderFrame(void)
+ {
++	m_menu = (m_dirtDevils && m_config["WideScreen"].ValueAs<bool>() && m_totalXPixels > m_xPixels && m_drawBuffers[0]) ? m_drawBuffers[0]->menuLayout : 0;
++	if (m_menu >= 3 && m_menu <= 5 && !m_briefingTextures[m_menu-3]) m_menu = 0;
+ 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 512);	// skip the non viewable data
+ 
+ 	for (int i = 0; i < 2; i++) {
+@@ -372,7 +380,7 @@ void CRender2D::PreRenderFrame(void)
+ void CRender2D::RenderFrameBottom(void)
+ {
+ 	Setup2D(true);
+-	DrawSurface(m_textureIDs[0]);
++	DrawSurface(m_menu >= 3 && m_menu <= 5 ? m_briefingTextures[m_menu-3] : m_textureIDs[0]);
+ }
+ 
+ void CRender2D::RenderFrameTop(void)
+@@ -435,6 +443,9 @@ Result CRender2D::Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsign
+ 
+ 	m_drawShader.LoadShaders(s_vertexShader, (std::string(s_fragmentShaderHeader) + um + s_fragmentShader).c_str());
+ 	m_drawShader.GetUniformLocationMap("tex1");
++	m_drawShader.GetUniformLocationMap("layoutID");
++	m_drawShader.GetUniformLocationMap("foreground");
++	m_drawShader.GetUniformLocationMap("canvasWidth");
+ 	// init uniform memory
+ 	m_drawShader.EnableShader();
+ 	glUniform1i(m_drawShader.uniformLocMap["tex1"], 0);	// texture bound to texture unit 0
+@@ -453,8 +464,9 @@ Result CRender2D::Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsign
+ 	return Result::OKAY;
+ }
+ 
+-CRender2D::CRender2D(const Util::Config::Node& config)
++CRender2D::CRender2D(const Util::Config::Node& config, bool dirtDevils)
+ 	: m_config(config),
++	m_dirtDevils(dirtDevils),
+ 	m_vao(0)
+ {
+ 	glGenVertexArrays(1, &m_vao);
+@@ -464,10 +476,30 @@ CRender2D::CRender2D(const Util::Config::Node& config)
+ 
+ 	// create textures
+ 	glGenTextures(2, m_textureIDs);
++    if (m_dirtDevils) {
++        const char* names[] = {"canyon", "stadium", "desert"};
++        for (int i=0; i<3; ++i) {
++            std::string path = std::string("Assets/DirtDevils/") + names[i] + ".bmp";
++            SDL_Surface* original = SDL_LoadBMP(path.c_str());
++            if (!original) continue;
++            SDL_Surface* rgb = SDL_ConvertSurfaceFormat(original, SDL_PIXELFORMAT_RGB24, 0);
++            SDL_FreeSurface(original);
++            if (!rgb) continue;
++            glGenTextures(1,&m_briefingTextures[i]);
++            glBindTexture(GL_TEXTURE_2D,m_briefingTextures[i]);
++            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
++            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
++            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
++            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
++            glTexImage2D(GL_TEXTURE_2D,0,GL_RGB8,rgb->w,rgb->h,0,GL_RGB,GL_UNSIGNED_BYTE,rgb->pixels);
++            SDL_FreeSurface(rgb);
++        }
++    }
+ }
+ 
+ CRender2D::~CRender2D(void)
+ {
++	glDeleteTextures(3,m_briefingTextures);
+ 	if (m_vao) {
+ 		glDeleteVertexArrays(1, &m_vao);
+ 		m_vao = 0;
+diff --git a/Src/Graphics/Render2D.h b/Src/Graphics/Render2D.h
+index 25368ff..761d9b8 100644
+--- a/Src/Graphics/Render2D.h
++++ b/Src/Graphics/Render2D.h
+@@ -184,7 +184,7 @@ public:
+ 	 * Parameters:
+ 	 *    config  Run-time configuration.
+ 	 */
+-	CRender2D(const Util::Config::Node& config);
++	CRender2D(const Util::Config::Node& config, bool dirtDevils = false);
+ 	~CRender2D(void) override;
+ 
+ private:
+@@ -206,6 +206,9 @@ private:
+ 	GLuint m_aaTarget = 0;
+ 	UpscaleMode m_upscaleMode = UpscaleMode::Biquintic;
+ 
++	bool m_dirtDevils;
++	int m_menu = 0;
++	GLuint m_briefingTextures[3] = {};
+ 	GLuint m_vao;
+ 	GLuint m_textureIDs[2];
+ 	GLSLShader m_drawShader;
+diff --git a/Src/Graphics/Shaders2D.h b/Src/Graphics/Shaders2D.h
+index c3adcf3..19845dc 100644
+--- a/Src/Graphics/Shaders2D.h
++++ b/Src/Graphics/Shaders2D.h
+@@ -66,7 +66,10 @@ static constexpr char s_fragmentShaderHeader[] = R"glsl(
+ static constexpr char s_fragmentShader[] = R"glsl(
+ 
+ 	// inputs
+-	uniform sampler2D tex1;			// texture
++	uniform int layoutID;
++    uniform bool foreground;
++    uniform float canvasWidth;
++    uniform sampler2D tex1;			// texture
+ 	in vec2 fsTexCoord;
+ 
+ 	// outputs
+@@ -120,9 +123,101 @@ static constexpr char s_fragmentShader[] = R"glsl(
+ 	}
+ 	#endif
+ 
+-	void main()
+-	{
+-		#if (UPSCALEMODE == 3)
++	vec4 panelBackdrop(vec2 p) {
++        float diagonal = fract((p.x + p.y * .76) / 12.);
++        float accent = smoothstep(.88,.96,diagonal);
++        vec3 top = vec3(.072,.100,.120), bottom = vec3(.032,.040,.052);
++        vec3 color = mix(top,bottom,p.y/384.) + .014*accent;
++        if (p.y > 373. && p.y < 375.) color = vec3(.75,.28,.07);
++        return vec4(color,1.);
++    }
++    bool inside(vec2 p, vec2 lo, vec2 hi) {
++        return all(greaterThanEqual(p,lo)) && all(lessThan(p,hi));
++    }
++    vec4 art(vec2 src) {
++        return texture(tex1,src / vec2(496.,384.));
++    }
++    vec4 menuPixel(vec2 p) {
++        float extra = canvasWidth-496.;
++        vec2 centered = p-vec2(extra*.5,0.);
++        vec4 empty = foreground ? vec4(0.) : panelBackdrop(p);
++        if (layoutID == 8) {
++            // Match the cabinet's two-pixel tile/3D offset. Only the sky layer
++            // extends into the wings; the race HUD keeps its normal coordinates.
++            vec2 src = centered+vec2(2.);
++            if (foreground) return inside(src,vec2(0.),vec2(496.,384.)) ? art(src) : vec4(0.);
++            if (src.x>=0. && src.x<496.) return art(src);
++            bool left=src.x<0.;
++            float outward=left?-src.x:src.x-496.;
++            vec4 edge=art(vec2(left?.5:495.5,src.y));
++            vec4 sky=art(vec2(mod(src.x,496.),src.y));
++            return mix(edge,sky,smoothstep(0.,32.,outward));
++        }
++        if (layoutID == 6) {
++            // The original interstitial repeats its logo every eighteen 8-pixel tiles.
++            vec2 src = centered;
++            if(src.x<0.) src.x=mod(src.x,144.);
++            if(src.x>=496.) src.x=352.+mod(src.x-352.,144.);
++            return art(src);
++        }
++        if (layoutID == 7) {
++            if (!foreground) return empty;
++            // Stock test menu uses two fixed help lines at the bottom; put them
++            // beside the option list. Other diagnostic pages use their own layout.
++            bool help=p.x>canvasWidth*.55;
++            vec2 src = help ? vec2((p.x-canvasWidth*.75)/.90+248.,(p.y-188.)/.90+332.)
++                            : vec2((p.x-canvasWidth*.27)/1.23+248.,(p.y-184.)/1.23+165.);
++            if (!inside(src,vec2(0.,help?309.:0.),vec2(496.,help?384.:309.))) return vec4(0.);
++            vec4 ink=art(src);
++            ink.a *= smoothstep(.005,.06,max(ink.r,max(ink.g,ink.b)));
++            ink.rgb=clamp(ink.rgb*1.65,0.,1.);
++            return ink;
++        }
++        if (layoutID == 1) {
++            if (!foreground) return empty;
++            // The five thumbnails have 3D content at fixed cabinet coordinates.
++            vec2 src = centered;
++            if (p.y < 290.) {
++                if (p.y < 175. || p.x < canvasWidth*.45) src = p-vec2(10.,0.);
++                else src = p-vec2(extra-10.,0.);
++                if ((p.y>=175. && p.x<canvasWidth*.45 && src.x>145.) ||
++                    (p.y>=175. && p.x>=canvasWidth*.45 && src.x<210.)) return empty;
++            }
++            return inside(src,vec2(0.),vec2(496.,384.)) ? art(src) : empty;
++        }
++        if (layoutID == 2) {
++            if (!foreground) {
++                // Fit the complete map below the heading with a right-hand instrument column.
++                float scale = .80;
++                vec2 src = (p-vec2(20.,65.))/scale;
++                return inside(src,vec2(0.),vec2(496.,384.)) ? art(src) : empty;
++            }
++            vec2 src = p - vec2(4.,0.);
++            if (inside(src,vec2(0.),vec2(365.,74.))) return art(src);
++            src = p-vec2(extra-4.,0.);
++            if (inside(src,vec2(366.,0.),vec2(496.,96.))) return art(src);
++            float col = (canvasWidth+417.)*.5;
++            src = p-vec2(col-325.,-55.);
++            if (inside(src,vec2(245.,185.),vec2(395.,242.))) {
++                vec4 lap = art(src);
++                vec2 other = src-vec2(232.,0.);
++                vec4 desert = art(other);
++                vec4 stadium = art(other+vec2(0.,56.));
++                return lap.a>.0 ? lap : (desert.a>.0 ? desert : stadium);
++            }
++            src = p-vec2(col-421.,-8.);
++            if (inside(src,vec2(350.,255.),vec2(496.,384.))) return art(src);
++            return empty;
++        }
++        if (!foreground) return texture(tex1,fsTexCoord);
++        return inside(centered,vec2(0.),vec2(496.,384.)) ? art(centered) : empty;
++    }
++    void main()
++    {
++        if (layoutID != 0) {
++            fragColor = menuPixel(fsTexCoord * vec2(canvasWidth,384.)); return;
++        }
++        #if (UPSCALEMODE == 3)
+ 		fragColor = bicubic(tex1, fsTexCoord);
+ 		#elif (UPSCALEMODE == 1)
+ 		fragColor = vec4(biquintic(tex1, fsTexCoord).rgb, texture(tex1, fsTexCoord).a);
+diff --git a/Src/Graphics/SuperAA.cpp b/Src/Graphics/SuperAA.cpp
+index 79dc691..b7183d3 100644
+--- a/Src/Graphics/SuperAA.cpp
++++ b/Src/Graphics/SuperAA.cpp
+@@ -21,14 +21,15 @@
+ #include "SuperAA.h"
+ #include <string>
+ 
+-SuperAA::SuperAA(int aaValue, CRTcolor CRTcolors) :
++SuperAA::SuperAA(int aaValue, CRTcolor CRTcolors, bool rallyGrade) :
+ 	m_aa(aaValue),
+ 	m_crtcolors(CRTcolors),
++	m_rallyGrade(rallyGrade),
+ 	m_vao(0),
+ 	m_width(0),
+ 	m_height(0)
+ {
+-	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
++	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None) || m_rallyGrade) {
+ 
+ 		static const char* vertexShader = R"glsl(
+ 
+@@ -179,12 +180,39 @@ SuperAA::SuperAA(int aaValue, CRTcolor CRTcolors) :
+ 			}
+ 			#endif
+ 
+-			fragColor = vec4(finalColor, 1.0);
++			#ifdef RALLY_GRADE
++            if (aa == 1) {
++                // Directional edge filter at native resolution; keep fine texture
++                // detail on low-contrast areas and avoid smoothing across silhouettes.
++                vec2 pixel = 1.0 / vec2(textureSize(tex1,0));
++                vec2 uv = gl_FragCoord.xy * pixel;
++                vec3 weights = vec3(.299,.587,.114);
++                float nw = dot(texture(tex1,uv+vec2(-1.,1.)*pixel).rgb,weights);
++                float ne = dot(texture(tex1,uv+pixel).rgb,weights);
++                float sw = dot(texture(tex1,uv-pixel).rgb,weights);
++                float se = dot(texture(tex1,uv+vec2(1.,-1.)*pixel).rgb,weights);
++                float lum = dot(finalColor,weights);
++                float low = min(lum,min(min(nw,ne),min(sw,se)));
++                float high = max(lum,max(max(nw,ne),max(sw,se)));
++                if (high-low > max(.06,high*.16)) {
++                    vec2 axis = vec2(sw+se-nw-ne,nw+sw-ne-se);
++                    axis = clamp(axis/(min(abs(axis.x),abs(axis.y))+.055),-4.,4.)*pixel;
++                    vec3 along = .5*(texture(tex1,uv-axis*.25).rgb+texture(tex1,uv+axis*.25).rgb);
++                    finalColor = mix(finalColor,along,.70);
++                }
++            }
++            // Gentle S-curve with neutral whites and a small lift to midtone colour.
++            vec3 c = finalColor;
++            c += .12 * c*(1.-c)*(2.*c-1.);
++            float y = dot(c,vec3(.2126,.7152,.0722));
++            finalColor = clamp(mix(vec3(y),c,1.055),0.,1.);
++            #endif
++            fragColor = vec4(finalColor, 1.0);
+ 		}
+ 
+ 		)glsl";
+ 
+-		std::string fragmentShaderString = fragmentShaderVersion + aaString + ccString + fragmentShader;
++		std::string fragmentShaderString = fragmentShaderVersion + aaString + ccString + (m_rallyGrade ? "#define RALLY_GRADE 1\n" : "") + fragmentShader;
+ 
+ 		// load shaders
+ 		m_shader.LoadShaders(vertexShader, fragmentShaderString.c_str());
+@@ -216,7 +244,7 @@ SuperAA::~SuperAA()
+ 
+ void SuperAA::Init(int width, int height)
+ {
+-	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
++	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None) || m_rallyGrade) {
+ 		m_fbo.Destroy();
+ 		m_fbo.Create(width * m_aa, height * m_aa);
+ 
+@@ -227,7 +255,7 @@ void SuperAA::Init(int width, int height)
+ 
+ void SuperAA::Draw()
+ {
+-	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
++	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None) || m_rallyGrade) {
+ 		glDisable(GL_DEPTH_TEST);
+ 		glDisable(GL_STENCIL_TEST);
+ 		glDisable(GL_SCISSOR_TEST);
+diff --git a/Src/Graphics/SuperAA.h b/Src/Graphics/SuperAA.h
+index 736793a..120b7f6 100644
+--- a/Src/Graphics/SuperAA.h
++++ b/Src/Graphics/SuperAA.h
+@@ -33,7 +33,7 @@
+ class SuperAA
+ {
+ public:
+-	SuperAA(int aaValue, CRTcolor CRTcolors);
++	SuperAA(int aaValue, CRTcolor CRTcolors, bool rallyGrade = false);
+ 	~SuperAA();
+ 
+ 	void Init(int width, int height);		// width & height are real window dimensions
+@@ -46,6 +46,7 @@ private:
+ 	GLSLShader m_shader;
+ 	const int m_aa;
+ 	const CRTcolor m_crtcolors;
++	const bool m_rallyGrade;
+ 	GLuint m_vao;
+ 	int m_width;
+ 	int m_height;
+diff --git a/Src/Model3/TileGen.cpp b/Src/Model3/TileGen.cpp
+index 460ae7f..f6e1968 100644
+--- a/Src/Model3/TileGen.cpp
++++ b/Src/Model3/TileGen.cpp
+@@ -145,7 +145,26 @@ void CTileGen::EndVBlank(void)
+ UINT32 CTileGen::SyncSnapshots(void)
+ {
+ 
+-	// swap buffers
++	// Identify the stock Dirt Devils menu tilemaps before handing this snapshot
++    // to the render thread. The immutable title tiles survive selection changes.
++    const auto* names = m_vramP + 0xf8000 / 4;
++    unsigned layout = 0;
++    if (names[3*32+3] == 0x0c0e8c0e && names[4*32+5] == 0x8c1e8c03) layout = 1;
++    else if (names[3*32+3] == 0x0c018c01 && names[4*32+5] == 0x0c118c11) layout = 2;
++    else if (m_regs[0x20/4] == 0x2b00 && names[0] == 0 &&
++             names[4096+2*32+2] == 0x0d090d0a && names[4096+3*32+3] == 0x0d470d48) layout = 3;
++    else if (m_regs[0x20/4] == 0x2b00 && names[0] == 0 &&
++             names[4096+2*32+2] == 0x18401841 && names[4096+3*32+3] == 0x187e187f) layout = 4;
++    else if (m_regs[0x20/4] == 0x2b00 && names[0] == 0 &&
++             names[4096+2*32+2] == 0x23402341 && names[4096+3*32+3] == 0x237e237f) layout = 5;
++    else if (names[4096] == 0x17001700 && names[4096+2] == 0x17011702 &&
++             names[4096+3*32+9] == names[4096+3*32] && names[4096+3*32] == 0x17161717) layout = 6;
++    else if (m_regs[0x20/4] == 0xf700 && names[40*32+9] == 0x80298022 &&
++             names[40*32+10] == 0x00268022) layout = 7;
++    else if (m_regs[0x20/4] == 0x5b00) layout = 8; // race sky below the 3D scenery
++    m_drawSurface[0]->menuLayout = layout;
++
++    // swap buffers
+ 	for (int i = 0; i < 2; i++) {
+ 		std::swap(m_drawSurface[i], m_drawSurfaceRO[i]);
+ 	}
+diff --git a/Src/Model3/TileGenBuffer.h b/Src/Model3/TileGenBuffer.h
+index b384299..2d2253d 100644
+--- a/Src/Model3/TileGenBuffer.h
++++ b/Src/Model3/TileGenBuffer.h
+@@ -31,6 +31,7 @@ struct TileGenBuffer
+ 	UINT32* GetLine(int number) { return data + (512 * number); };
+ 	void	Clear() { std::memset(data, 0, sizeof(data)); }
+ 
++	unsigned menuLayout = 0;
+ 	UINT32 data[512 * 384];
+ };
+ 
+diff --git a/Src/OSD/SDL/Main.cpp b/Src/OSD/SDL/Main.cpp
+index e00b05d..289b9fd 100644
+--- a/Src/OSD/SDL/Main.cpp
++++ b/Src/OSD/SDL/Main.cpp
+@@ -950,7 +950,7 @@ static IRender2D *CreateRender2D(IEmulator *Emu)
+     return new CModel1Render();
+   if (dynamic_cast<CSystem32 *>(Emu))
+     return new CSystem32Render();
+-  return new CRender2D(s_runtime_config);
++  return new CRender2D(s_runtime_config, Emu->GetGame().name == "dirtdvls");
+ }
+ 
+ // The Real3D renderer, for the emulators that have a Real3D (Model 3,
+@@ -1051,7 +1051,7 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
+   uint64_t nextTime = 0;
+ 
+   // Initialize the renderers
+-  SuperAA* superAA = new SuperAA(aaValue, CRTcolors);
++  SuperAA* superAA = new SuperAA(aaValue, CRTcolors, game.name == "dirtdvls");
+   superAA->Init(totalXRes, totalYRes);  // pass actual frame sizes here
+   IRender2D *Render2D = CreateRender2D(Emu);
+   IRender3D *Render3D = CreateRender3D(Emu);

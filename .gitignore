@@ -1,0 +1,16 @@
+hardware/
+private/
+run/
+Assets/
+ROMs/
+Saves/
+NVRAM/
+__pycache__/
+*.bmp
+*.zip
+*.7z
+*.st[0-9]
+*.nv
+*.o
+*.S
+dirtdevils-native

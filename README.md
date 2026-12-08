@@ -1,0 +1,47 @@
+# Dirt Devils for ROG Ally
+
+Run the Export Revision A of Sega's arcade racer on x86-64 Linux. This project translates the main PowerPC program from the owner's ROM into native machine code before launch. It uses [Supermodel](https://github.com/trzy/Supermodel) for Model 3 hardware, Real3D rendering, audio and peripherals. Complex PowerPC operations call the board implementation's instruction helpers.
+
+## Build and play
+
+Provide your own complete `dirtdvls.zip` for Export Revision A. The generator checks the four main program chips by size and CRC. The runtime also reads the graphics, sound and remaining board data from the same archive.
+
+On x86-64 Linux, use Git, Python 3, GNU binutils, Make, GCC/G++, SDL2, SDL2_net, OpenGL, GLU and zlib development files. The Ally pause shortcut uses python-evdev and xdotool with the Bazzite gamepad and XWayland. The build script uses these locally available tools.
+
+```sh
+./build.sh /path/to/dirtdvls.zip
+./run/jogar.sh
+```
+
+Add `run/jogar.sh` to Steam as a non-Steam game. The script pins the hardware source to revision `be4c53de4d889e8d4e4c9b9f6a5075cd0600dedb`. The generated assembly, object files, executable, ROM, course images and cabinet saves belong in your local build. The project ships generator source and patches under the GNU GPL. Supermodel and its components retain their upstream notices. Dirt Devils and Sega are the property of their respective owners.
+
+## Picture and controls
+
+The Ally profile renders the 3D scene at 3840×2160 and downsamples it to the 1920×1080 output. It uses the stock meshes and texture bank, with two-tap directional filtering on opaque surfaces at oblique angles. The 16:9 car selection expands the 3D view and places its labels at the sides. Course selection keeps the original map in proportion and places the timer and instructions beside it. The renderer also expands the logo wallpaper and rearranges the main service menu. The graphics patch includes a native-resolution edge filter for use with supersampling set to 1.
+
+| Input | Action |
+| --- | --- |
+| Left stick | Steer. The game-specific curve uses a 9.2% dead zone and the stock cabinet range of 0x30–0xD0. |
+| RT / LT | Accelerate / brake |
+| View / Menu or A | Insert coin / start |
+| Y | Camera |
+| RB / LB | Shift up / down |
+| R3 or Alt+P | Pause and resume |
+
+Press 6 to enter the service menu. Use 5 to move and 6 to select. Under **Game Assignments**, the lowest difficulty is the first of sixteen segments. Exit the service menus to commit changes. Cabinet data and save states are kept under `run/NVRAM` and `run/Saves`.
+
+## Generate the optional HD course cards
+
+These cards use the actual course photography from the player's copy and preserve the animated 3D track outline. On a fresh installation the game uses the original briefing until the matching local image exists.
+
+1. Start each course. On the briefing with the photograph and course facts, use Alt+P to pause, F6 to choose a save slot, and F5 to save. The generator expects Canyon in slot 5, Stadium in slot 7 and Desert in slot 9. You can copy existing briefing states into a separate folder under those filenames to preserve occupied slots.
+2. Use Python 3 with Pillow and NumPy. Supply your own font directory containing Impact and Bahnschrift (`impact.ttf` and `bahnschrift.ttf`).
+3. Run the command below, then restart the game.
+
+```sh
+python3 build_briefings.py run/Saves run/Assets/DirtDevils /path/to/fonts
+```
+
+## Test coverage
+
+On a ROG Ally with the Ryzen Z1 Extreme running Bazzite, the 1080p profile was exercised in Boulder Canyon Raceway, Tonatiu Stadium and Twin City 400. The in-game counter was approximately 60 FPS during the sampled race sections. These measurements cover short runs and depend on the hardware and power profile.
