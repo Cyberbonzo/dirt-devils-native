@@ -17,7 +17,7 @@ if [[ $(git -C hardware rev-parse HEAD) != "$revision" ]]; then
     echo "The hardware checkout must be at $revision." >&2
     exit 1
 fi
-for patch in rally-steering.patch visual-menus.patch; do
+for patch in rally-steering.patch visual-menus.patch cabinet-autosave.patch; do
     if git -C hardware apply --reverse --check "../$patch" 2>/dev/null; then
         continue
     fi

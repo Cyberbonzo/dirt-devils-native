@@ -1,0 +1,283 @@
+diff --git a/Src/Model3/93C46.h b/Src/Model3/93C46.h
+index 90602cb..b85ced0 100644
+--- a/Src/Model3/93C46.h
++++ b/Src/Model3/93C46.h
+@@ -51,6 +51,8 @@ public:
+ 	 *		words	16-bit register values, register 0 first.
+ 	 *		count	Number of registers (at most 64).
+ 	 */
++	const UINT16 (&StoredWords() const)[64] { return regs; }
++
+ 	void SetContents(const UINT16 *words, unsigned count)
+ 	{
+ 		for (unsigned i = 0; i < count && i < 64; i++)
+diff --git a/Src/Model3/Model3.cpp b/Src/Model3/Model3.cpp
+index 1bb4bb3..a9123d5 100644
+--- a/Src/Model3/Model3.cpp
++++ b/Src/Model3/Model3.cpp
+@@ -2010,6 +2010,15 @@ void CModel3::LoadState(CBlockFile *SaveState)
+   UpdateSoundIRQ();
+ }
+ 
++#include <zlib.h>
++
++UINT32 CModel3::CabinetDigest() const
++{
++  const auto &words = EEPROM.StoredWords();
++  uLong crc = crc32(0, reinterpret_cast<const Bytef *>(words), sizeof(words));
++  return crc32(crc, backupRAM, 0x20000);
++}
++
+ void CModel3::SaveNVRAM(CBlockFile *NVRAM)
+ {
+   // Load EEPROM
+diff --git a/Src/Model3/Model3.h b/Src/Model3/Model3.h
+index 0939af8..d434358 100644
+--- a/Src/Model3/Model3.h
++++ b/Src/Model3/Model3.h
+@@ -89,6 +89,7 @@ public:
+   bool SupportsSaveStates(void) const override;
+   void SaveState(CBlockFile *SaveState) override;
+   void LoadState(CBlockFile *SaveState) override;
++  UINT32 CabinetDigest() const;
+   void SaveNVRAM(CBlockFile *NVRAM) override;
+   void LoadNVRAM(CBlockFile *NVRAM) override;
+   void ClearNVRAM(void) override;
+diff --git a/Src/OSD/SDL/DirtDevilsCabinet.h b/Src/OSD/SDL/DirtDevilsCabinet.h
+new file mode 100644
+index 0000000..36f684b
+--- /dev/null
++++ b/Src/OSD/SDL/DirtDevilsCabinet.h
+@@ -0,0 +1,120 @@
++// Linux persistence for the Dirt Devils cabinet. Keep the original block-file
++// format so an existing installation can migrate without converting its scores.
++#pragma once
++#include <cerrno>
++#include <cstring>
++#include <cstdio>
++#include <string>
++#include <vector>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <zlib.h>
++
++class DirtDevilsCabinet {
++public:
++  ~DirtDevilsCabinet() { if (lockFd >= 0) close(lockFd); }
++
++  bool Open(const std::string &file) {
++    path = file;
++    lockFd = open((path + ".lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
++    return lockFd >= 0 && flock(lockFd, LOCK_EX | LOCK_NB) == 0;
++  }
++
++  std::string SelectSave() {
++    for (const auto &candidate : {path, path + ".previous"}) {
++      if (ReadDigest(candidate, savedDigest)) {
++        haveSavedDigest = candidate == path; // repair the primary after recovery
++        return candidate;
++      }
++      if (access(candidate.c_str(), F_OK) == 0)
++        ErrorLog("Ignoring incomplete cabinet file '%s'.", candidate.c_str());
++    }
++    return {};
++  }
++
++  template<typename Write>
++  void Checkpoint(uint32_t currentDigest, Write write) {
++    if (haveSavedDigest && savedDigest == currentDigest) return;
++    std::string next = path + ".new";
++    uint32_t onDisk = 0;
++    if (!write(next) || !ReadDigest(next, onDisk) || onDisk != currentDigest || !Sync(next, O_RDONLY)) {
++      ErrorLog("Cabinet checkpoint failed verification; retained previous save.");
++      return;
++    }
++    uint32_t previousDigest = 0;
++    if (ReadDigest(path, previousDigest)) {
++      std::string linkPath = path + ".previous.new";
++      unlink(linkPath.c_str());
++      if (link(path.c_str(), linkPath.c_str()) || rename(linkPath.c_str(), (path + ".previous").c_str())) {
++        ErrorLog("Unable to rotate cabinet save: %s", strerror(errno));
++        return;
++      }
++    }
++    if (rename(next.c_str(), path.c_str()) || !Sync(path.substr(0, path.find_last_of('/')), O_RDONLY | O_DIRECTORY)) {
++      ErrorLog("Unable to commit cabinet save: %s", strerror(errno));
++      return;
++    }
++    haveSavedDigest = true;
++    savedDigest = currentDigest;
++    InfoLog("Committed cabinet checkpoint %08x to '%s'.", savedDigest, path.c_str());
++  }
++
++private:
++  static bool Sync(const std::string &file, int flags) {
++    int fd = open(file.c_str(), flags | O_CLOEXEC);
++    if (fd < 0) return false;
++    int result = fsync(fd);
++    close(fd);
++    return result == 0;
++  }
++
++  // Validate every block and the game identifier before calling the general
++  // block-file reader, which also accepts partially written files.
++  static bool ReadDigest(const std::string &file, uint32_t &digest) {
++    FILE *fp = fopen(file.c_str(), "rb");
++    if (!fp) return false;
++    struct stat st{};
++    if (fstat(fileno(fp), &st) || st.st_size < 131072 || st.st_size > 135168) {
++      fclose(fp);
++      return false;
++    }
++    std::vector<unsigned char> bytes(static_cast<size_t>(st.st_size));
++    bool ok = fread(bytes.data(), 1, bytes.size(), fp) == bytes.size();
++    fclose(fp);
++    if (!ok) return false;
++    size_t offset = 0;
++    uint32_t crc = 0;
++    for (const char *name : {"Supermodel NVRAM State", "93C46", "Backup RAM"}) {
++      uint32_t h[3];
++      if (bytes.size() - offset < sizeof(h)) return false;
++      memcpy(h, bytes.data() + offset, sizeof(h));
++      uint64_t header = sizeof(h) + uint64_t(h[1]) + h[2];
++      if (header > h[0] || h[0] > bytes.size() - offset || h[1] != strlen(name)+1 ||
++          !h[2] || memcmp(bytes.data()+offset+sizeof(h), name, h[1])) return false;
++      const auto *data = bytes.data()+offset+header;
++      size_t size = h[0]-header;
++      if (strcmp(name, "Supermodel NVRAM State") == 0) {
++        int32_t version;
++        if (size != sizeof(version)+sizeof("dirtdvls")) return false;
++        memcpy(&version, data, sizeof(version));
++        if (version != NVRAM_FILE_VERSION || memcmp(data+sizeof(version), "dirtdvls", sizeof("dirtdvls"))) return false;
++      } else if (strcmp(name, "93C46") == 0) {
++        if (size != 166) return false; // 128 bytes of EEPROM plus the serial interface
++        crc = crc32(crc, data, 128);
++      } else {
++        if (size != 0x20000) return false;
++        crc = crc32(crc, data, size);
++      }
++      offset += h[0];
++    }
++    digest = crc;
++    return offset == bytes.size();
++  }
++
++  int lockFd = -1;
++  std::string path;
++  bool haveSavedDigest = false;
++  uint32_t savedDigest = 0;
++};
+diff --git a/Src/OSD/SDL/Main.cpp b/Src/OSD/SDL/Main.cpp
+index 289b9fd..39b226a 100644
+--- a/Src/OSD/SDL/Main.cpp
++++ b/Src/OSD/SDL/Main.cpp
+@@ -715,6 +715,9 @@ static void TestPolygonHeaderBits(IEmulator *Emu)
+ 
+ static const int STATE_FILE_VERSION = 6;  // save state file version
+ static const int NVRAM_FILE_VERSION = 0;  // NVRAM file version
++#ifdef __linux__
++#include "DirtDevilsCabinet.h"
++#endif
+ static unsigned s_saveSlot = 0;           // save state slot #
+ 
+ static bool CheckSaveStatesSupported(IEmulator *Emu)
+@@ -791,15 +794,18 @@ static void LoadState(IEmulator *Emu, std::string file_path = std::string())
+   InfoLog("Loaded state from '%s'.", file_path.c_str());
+ }
+ 
+-static void SaveNVRAM(IEmulator *Emu)
++static std::string CabinetFilePath(IEmulator *emu)
+ {
+-  CBlockFile  NVRAM;
++  return Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << emu->GetGame().name << ".nv";
++}
+ 
+-  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Emu->GetGame().name << ".nv";
++static bool SaveNVRAM(IEmulator *Emu, const std::string &file_path)
++{
++  CBlockFile NVRAM;
+   if (Result::OKAY != NVRAM.Create(file_path, "Supermodel NVRAM State", "Supermodel Version " + SupermodelVersion()))
+   {
+     ErrorLog("Unable to save NVRAM to '%s'. Make sure directory exists!", file_path.c_str());
+-    return;
++    return false;
+   }
+ 
+   // Write file format version and ROM set ID to header block
+@@ -811,14 +817,12 @@ static void SaveNVRAM(IEmulator *Emu)
+   Emu->SaveNVRAM(&NVRAM);
+   NVRAM.Close();
+   InfoLog("Saved NVRAM to '%s'.", file_path.c_str());
++  return true;
+ }
+ 
+-static void LoadNVRAM(IEmulator *Emu)
++static void LoadNVRAM(IEmulator *Emu, const std::string &file_path)
+ {
+-  CBlockFile  NVRAM;
+-
+-  // Generate file path
+-  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::NVRAM) << Emu->GetGame().name << ".nv";
++  CBlockFile NVRAM;
+ 
+   // Open and check to make sure format is correct
+   if (Result::OKAY != NVRAM.Load(file_path))
+@@ -996,7 +1000,25 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
+   MpegDec::LoadCustomTracks(s_musicXMLFilePath, game);
+ 
+   // Load NVRAM
+-  LoadNVRAM(Emu);
++  const std::string cabinetPath = CabinetFilePath(Emu);
++#ifdef __linux__
++  DirtDevilsCabinet cabinet;
++  CModel3 *cabinetBoard = game.name == "dirtdvls" ? dynamic_cast<CModel3 *>(Emu) : nullptr;
++  uint32_t lastCabinetCheck = SDL_GetTicks();
++  auto checkpointCabinet = [&]() {
++    cabinet.Checkpoint(cabinetBoard->CabinetDigest(),
++                       [&](const std::string &path) { return SaveNVRAM(Emu, path); });
++  };
++  if (cabinetBoard) {
++    if (!cabinet.Open(cabinetPath)) {
++      ErrorLog("Cannot open the Dirt Devils cabinet lock: %s", strerror(errno));
++      return 1;
++    }
++    std::string source = cabinet.SelectSave();
++    if (!source.empty()) LoadNVRAM(Emu, source);
++  } else
++#endif
++    LoadNVRAM(Emu, cabinetPath);
+ 
+   // Set the video mode
+   char baseTitleStr[128];
+@@ -1107,6 +1129,15 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
+     else
+       Emu->RunFrame();
+ 
++#ifdef __linux__
++    // Sample on the main thread, after the game CPU has finished the frame.
++    uint32_t now = SDL_GetTicks();
++    if (cabinetBoard && now - lastCabinetCheck >= 1000) {
++      lastCabinetCheck = now;
++      checkpointCabinet();
++    }
++#endif
++
+     // Window resized or maximized: when its new size has stayed the same for
+     // a few frames (not every step of a drag), the renderers are created
+     // again for it, as when toggling full screen
+@@ -1453,7 +1484,12 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
+ #endif // SUPERMODEL_DEBUGGER
+ 
+   // Save NVRAM
+-  SaveNVRAM(Emu);
++#ifdef __linux__
++  if (cabinetBoard)
++    checkpointCabinet();
++  else
++#endif
++    SaveNVRAM(Emu, cabinetPath);
+ 
+   // Close audio
+   CloseAudio();

@@ -30,6 +30,12 @@ The Ally profile renders the 3D scene at 3840×2160 and downsamples it to the 19
 
 Press 6 to enter the service menu. Use 5 to move and 6 to select. Under **Game Assignments**, the lowest difficulty is the first of sixteen segments. Exit the service menus to commit changes. Cabinet data and save states are kept under `run/NVRAM` and `run/Saves`.
 
+## Automatic cabinet saves on Linux
+
+Every second during play, Dirt Devils checks its cabinet memory for changes. Once the arcade writes a ranking, course time, setting or other persistent flag, the next checkpoint saves it to `run/NVRAM/dirtdvls.nv`. Exiting normally also checks for changes. The next launch reads this file automatically. Keep the entire NVRAM directory when moving the game. The arcade determines which results qualify for a leaderboard. A race in progress and a car selection are separate from cabinet progress.
+
+Each checkpoint validates the new file and replaces the old one atomically. The preceding valid version stays in `dirtdvls.nv.previous`. If the primary is incomplete, a new launch restores the preceding valid version automatically. A simultaneous second instance cannot write to the same cabinet. If power is lost, changes made since the most recent checkpoint may be lost.
+
 ## Generate the optional HD course cards
 
 These cards use the actual course photography from the player's copy and preserve the animated 3D track outline. On a fresh installation the game uses the original briefing until the matching local image exists.
@@ -45,3 +51,5 @@ python3 build_briefings.py run/Saves run/Assets/DirtDevils /path/to/fonts
 ## Test coverage
 
 On a ROG Ally with the Ryzen Z1 Extreme running Bazzite, the 1080p profile was exercised in Boulder Canyon Raceway, Tonatiu Stadium and Twin City 400. The in-game counter was approximately 60 FPS during the sampled race sections. These measurements cover short runs and depend on the hardware and power profile.
+
+Cabinet recovery was tested on the Ally using a separate copy of the save. A marked ranking entry and a service setting survived forced termination and restart. The restored ranking was verified in the running game's cabinet memory. A deliberately truncated primary recovered from the previous checkpoint.
