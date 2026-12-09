@@ -53,6 +53,15 @@ static float dd_ground_yaw(UINT32 car, float proposed)
     const float limit = 2.0f * 1.1f * 0.00280285714f * (1.0f + 0.3f * speed) / speed;
     const float slipRatio = std::fabs(lateral) / forward;
     const float slide = std::clamp((slipRatio - 0.08f) / 0.22f, 0.0f, 1.0f);
+    // Rev A stores the signed, squared wheel command at car+0x54. Right
+    // steering is positive and turns the chassis toward negative yaw.
+    const int32_t wheel = static_cast<int32_t>(READ32(car + 0x54));
+    float corner = 0.0f;
+    if (wheel * proposed < 0.0f) {
+        const float demand = std::fabs(static_cast<float>(wheel)) / 8192.0f;
+        const float x = std::clamp((demand - 0.10f) / 0.68f, 0.0f, 1.0f);
+        corner = x * x * (3.0f - 2.0f * x) * (1.0f - 0.70f * slide);
+    }
     const float blend = std::clamp((kmh - 30.0f) / 30.0f, 0.0f, 1.0f) *
                         (contacts * 0.25f);
     // Keep this tick's tire torque. Dissipate only retained rotation, without
@@ -60,10 +69,11 @@ static float dd_ground_yaw(UINT32 car, float proposed)
     float rate = proposed;
     if (previous * proposed > 0.0f) {
         const float damping = std::min(std::fabs(proposed),
-            0.07f * std::fabs(previous) * blend);
+            0.07f * (1.0f - 0.65f * corner) * std::fabs(previous) * blend);
         rate -= std::copysign(damping, proposed);
     }
-    const float excess = std::max(0.0f, std::fabs(rate) - limit);
+    const float cornerLimit = limit * (1.0f + 0.55f * corner);
+    const float excess = std::max(0.0f, std::fabs(rate) - cornerLimit);
     return rate - std::copysign(excess * blend * (0.60f + 0.40f * slide), rate);
 }
 
