@@ -38,7 +38,8 @@ python3 compile_game.py "$rom"
 as --64 private/game.S -o hardware/game-native.o
 install -m 644 private/ops.inc native.inc hardware/Src/CPU/PowerPC/
 python3 connect_native.py hardware
-make -C hardware -f Makefiles/Makefile.UNIX -j"${JOBS:-4}" SUPERMODEL_BINARY=dirtdevils-native LDOPT=game-native.o bin/dirtdevils-native
+# ppc.cpp includes the generated native helpers; the translated object is linked via LDOPT.
+make -C hardware -f Makefiles/Makefile.UNIX -W Src/CPU/PowerPC/ppc.cpp -j"${JOBS:-4}" SUPERMODEL_BINARY=dirtdevils-native LDOPT=game-native.o bin/dirtdevils-native
 mkdir -p run/{Assets,Config,ROMs,NVRAM,Saves,logs}
 install -m 755 hardware/bin/dirtdevils-native profile/jogar.sh run/
 install -m 644 profile/pause-r3.py run/

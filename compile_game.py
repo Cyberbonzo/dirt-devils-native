@@ -76,7 +76,13 @@ with (out/"game.S").open("w",newline="\n") as asm:
             labels.append(label+"-dd_run_native")
             used.add(name)
             emit(f"{label}:\nmovl ${w},%edi\ncall dd_begin\ntest %eax,%eax\njz .Lleave")
-            emit(translate(w,name))
+            if start + n * 4 == 0x18478:
+                # Export Rev A: stfs f13,0x31c(r31), grounded contact torque.
+                if w != 0xd1bf031c:
+                    raise ValueError("Unexpected Dirt Devils yaw integrator instruction")
+                emit("call dd_store_ground_yaw")
+            else:
+                emit(translate(w,name))
             emit("call dd_finish\ntest %eax,%eax\njz .Lleave")
             words+=1
         emit("jmp .Lleave")

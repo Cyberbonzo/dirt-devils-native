@@ -17,11 +17,11 @@ Add `run/jogar.sh` to Steam as a non-Steam game. The script pins the hardware so
 
 ## Picture and controls
 
-The Ally profile renders the 3D scene at 3840×2160 and downsamples it to the 1920×1080 output. It uses the stock meshes and texture bank, with two-tap directional filtering on opaque surfaces at oblique angles. The 16:9 car selection expands the 3D view and places its labels at the sides. Course selection keeps the original map in proportion and places the timer and instructions beside it. The renderer also expands the logo wallpaper and rearranges the main service menu. The graphics patch includes a native-resolution edge filter for use with supersampling set to 1.
+The Ally profile renders the 3D scene at 3840Ã—2160 and downsamples it to the 1920Ã—1080 output. It uses the stock meshes and texture bank, with two-tap directional filtering on opaque surfaces at oblique angles. The 16:9 car selection expands the 3D view and places its labels at the sides. Course selection keeps the original map in proportion and places the timer and instructions beside it. The renderer also expands the logo wallpaper and rearranges the main service menu. The graphics patch includes a native-resolution edge filter for use with supersampling set to 1.
 
 | Input | Action |
 | --- | --- |
-| Left stick | Steer. The game-specific curve uses a 9.2% dead zone and the stock cabinet range of 0x30–0xD0. |
+| Left stick | Steer. The game-specific curve uses a 9.2% dead zone and the stock cabinet range of 0x30â€“0xD0. |
 | RT / LT | Accelerate / brake |
 | View / Menu or A | Insert coin / start |
 | Y | Camera |
@@ -54,10 +54,18 @@ All five cars share a thumbstick curve based on the 1995 arcade Sega Rally's 9.2
 
 The arcade continues to calculate grip from its own cars and track surfaces. Digital steering builds progressively while the direction is held. The adjustment is compiled into this game.
 
+## Cornering physics
+
+The native translation of Export Rev. A changes the grounded chassis yaw calculation at PowerPC offset 0x18478. The original game combines the moments from the four tire contacts. The port damps the retained rotation by up to 7% per physics update, then limits excess rotation using a Sega Rally Championship Rev. C flat-corner estimate. With speed S in units of 216 km/h, the reference is 2 Ã— 1.1 Ã— 0.00280285714 Ã— (1 + 0.3 Ã— S) / S radians per update. The value 1.1 is a reference grip coefficient. Dirt Devils still computes its individual wheel forces, materials, suspension and collisions.
+
+The correction increases between 30 and 60 km/h and takes account of how many wheels are grounded and how far the rear is moving sideways. It operates on the local player's chassis in forward motion with at least two wheels on the ground. The separate airborne integration follows the original game code.
+
 ## Test coverage
 
 On a ROG Ally with the Ryzen Z1 Extreme running Bazzite, the 1080p profile was exercised in Boulder Canyon Raceway, Tonatiu Stadium and Twin City 400. The in-game counter was approximately 60 FPS during the sampled race sections. These measurements cover short runs and depend on the hardware and power profile.
 
 A short on-device driving test selected each of the five cars. All five reached both calibrated steering limits and returned to center. A separate run in Boulder Canyon recorded the live gamepad, wheel contact and lateral velocity at up to 127 km/h.
+
+The chassis comparison replayed identical steering and throttle inputs from matched race states for all five player vehicles. In Boulder Canyon, starting at 93.8 km/h, 50 updates at full right changed heading by 67.4° in the previous build and 33.1° in this build. Sideslip at the end of that input fell from 17.7° to 5.3°. These measurements describe this particular section and car.
 
 Cabinet recovery was tested on the Ally using a separate copy of the save. A marked ranking entry and a service setting survived forced termination and restart. The restored ranking was verified in the running game's cabinet memory. A deliberately truncated primary recovered from the previous checkpoint.

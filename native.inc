@@ -1,10 +1,81 @@
 /* Dirt Devils' native text has entry points for copied code as well as ROM.
  * The original instruction is checked only for identity, never decoded. */
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 extern "C" const int32_t dd_page_map[];
 extern "C" void dd_run_native(void *entry, UINT32 *registers);
+
+// The Export Rev A guest integrates its four wheel-contact moments at 0x1825C.
+// The ground branch stores vertical angular velocity in rad/tick at 0x18478.
+// The air branch stores at 0x18428. Heading later consumes this rate at 0x1D764.
+static float dd_read_float(UINT32 address)
+{
+    FPR32 value;
+    value.i = READ32(address);
+    return value.f;
+}
+
+static float dd_ground_yaw(UINT32 car, float proposed)
+{
+    if (car < 0x1000 || car > 0x800000u - 0x600 ||
+        READ32(0x224260) != car || READ8(car + 0x10) != 1 || READ8(car + 0x541))
+        return proposed;
+
+    const float forward = dd_read_float(car + 0x2FC);
+    const float lateral = dd_read_float(car + 0x2F4);
+    const float previous = dd_read_float(car + 0x31C);
+    if (!std::isfinite(forward) || !std::isfinite(lateral) ||
+        !std::isfinite(previous) || !std::isfinite(proposed))
+        return proposed;
+
+    // Dirt Devils' 0x1A5F4 multiplies speed by 21.6 to obtain km/h.
+    const float kmh = forward * 21.6f;
+    if (kmh <= 30.0f)
+        return proposed;
+
+    unsigned contacts = 0;
+    for (unsigned wheel = 0; wheel < 4; ++wheel) {
+        const UINT32 status = READ32(car + 0x58 + 12 * wheel);
+        if (status > 3) return proposed;
+        if (status != 3) ++contacts;
+    }
+    if (contacts < 2)
+        return proposed;
+
+    // The Sega Rally flat-road two-axle model uses S=km/h/216 and bounds
+    // lateral acceleration by the available tire force. A reference mu of
+    // 1.1 supplies an outer yaw envelope. The guest still calculates its
+    // own per-wheel forces and moments for the current surface and car.
+    const float speed = kmh / 216.0f;
+    const float limit = 2.0f * 1.1f * 0.00280285714f * (1.0f + 0.3f * speed) / speed;
+    const float slipRatio = std::fabs(lateral) / forward;
+    const float slide = std::clamp((slipRatio - 0.08f) / 0.22f, 0.0f, 1.0f);
+    const float blend = std::clamp((kmh - 30.0f) / 30.0f, 0.0f, 1.0f) *
+                        (contacts * 0.25f);
+    // Keep this tick's tire torque. Dissipate only retained rotation, without
+    // reversing the sign when the game's countersteer is already arresting it.
+    float rate = proposed;
+    if (previous * proposed > 0.0f) {
+        const float damping = std::min(std::fabs(proposed),
+            0.07f * std::fabs(previous) * blend);
+        rate -= std::copysign(damping, proposed);
+    }
+    const float excess = std::max(0.0f, std::fabs(rate) - limit);
+    return rate - std::copysign(excess * blend * (0.60f + 0.40f * slide), rate);
+}
+
+extern "C" void dd_store_ground_yaw()
+{
+    // Replace exactly the guest store. The original floating-point register
+    // remains live and unchanged across the instruction.
+    const UINT32 car = ppc.r[31];
+    FPR32 value;
+    value.f = dd_ground_yaw(car, static_cast<float>(ppc.fpr[13].fd));
+    WRITE32(car + 0x31C, value.i);
+}
 
 extern "C" int dd_begin(UINT32 expected)
 {
