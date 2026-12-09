@@ -48,8 +48,16 @@ These cards use the actual course photography from the player's copy and preserv
 python3 build_briefings.py run/Saves run/Assets/DirtDevils /path/to/fonts
 ```
 
+## Steering on the Ally
+
+All five cars share a thumbstick curve based on the 1995 arcade Sega Rally's 9.2% dead zone and its rapid settling toward the requested angle. Dirt Devils reads the local car's forward and sideways speed and checks each wheel for ground contact before adjusting the steering. The response near center becomes softer at speed and during a slide. Releasing the stick or steering back toward center responds more quickly. Holding full input reaches the cabinet limits of 0x30 and 0xD0 in either direction.
+
+The arcade continues to calculate grip from its own cars and track surfaces. Digital steering builds progressively while the direction is held. The adjustment is compiled into this game.
+
 ## Test coverage
 
 On a ROG Ally with the Ryzen Z1 Extreme running Bazzite, the 1080p profile was exercised in Boulder Canyon Raceway, Tonatiu Stadium and Twin City 400. The in-game counter was approximately 60 FPS during the sampled race sections. These measurements cover short runs and depend on the hardware and power profile.
+
+A short on-device driving test selected each of the five cars. All five reached both calibrated steering limits and returned to center. A separate run in Boulder Canyon recorded the live gamepad, wheel contact and lateral velocity at up to 127 km/h.
 
 Cabinet recovery was tested on the Ally using a separate copy of the save. A marked ranking entry and a service setting survived forced termination and restart. The restored ranking was verified in the running game's cabinet memory. A deliberately truncated primary recovered from the previous checkpoint.

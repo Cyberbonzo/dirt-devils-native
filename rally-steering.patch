@@ -1,46 +1,105 @@
-diff --git a/Src/Inputs/Inputs.cpp b/Src/Inputs/Inputs.cpp
-index 8bf107e..a3394c7 100644
---- a/Src/Inputs/Inputs.cpp
-+++ b/Src/Inputs/Inputs.cpp
-@@ -33,6 +33,7 @@
- #include "InputSystem.h"
- #include "InputTypes.h"
- #include "Game.h"
+diff --git a/Src/OSD/SDL/DirtDevilsSteering.h b/Src/OSD/SDL/DirtDevilsSteering.h
+new file mode 100644
+index 0000000..532a9c1
+--- /dev/null
++++ b/Src/OSD/SDL/DirtDevilsSteering.h
+@@ -0,0 +1,68 @@
++#ifndef DIRT_DEVILS_STEERING_H
++#define DIRT_DEVILS_STEERING_H
++
++#include "Model3/Model3.h"
++#include <algorithm>
 +#include <cmath>
- #include <cstdarg>
- #include <vector>
- #include <string>
-@@ -796,6 +797,24 @@ void CInputs::PrintInputs(const Game *game)
- 	puts("");
- }
- 
-+static UINT16 DirtDevilsRallySteering(UINT16 raw)
-+{
-+  constexpr int center = 128;
-+  constexpr double deadZone = 3000.0 / 32767.0;
-+  const int offset = static_cast<int>(raw) - center;
-+  const int span = offset < 0 ? 128 : 127;
-+  const double travel = std::abs(offset) / static_cast<double>(span);
-+  if (travel <= deadZone)
-+    return center;
++#include <cstring>
 +
-+  const double x = (travel - deadZone) / (1.0 - deadZone);
-+  // The stock steering calibration spans 0x30..0xD0 around 0x80.
-+  constexpr int calibratedHalfRange = 0x50;
-+  const double response = x * (0.25 + 0.75 * x);
-+  const int magnitude = static_cast<int>(std::lround(calibratedHalfRange * response));
-+  return static_cast<UINT16>(center + (offset < 0 ? -magnitude : magnitude));
-+}
++// Dirt Devils Export Rev. A. Sample the PPC board between completed frames.
++class DirtDevilsSteering {
++  int m_angle = 0;
++  double m_assist = 0.0;
 +
- bool CInputs::Poll(const Game *game, unsigned dispX, unsigned dispY, unsigned dispW, unsigned dispH)
- {
- 	// Update the input system with the current display geometry
-@@ -812,6 +831,8 @@ bool CInputs::Poll(const Game *game, unsigned dispX, unsigned dispY, unsigned di
- 		if ((*it)->IsUIInput() || ((*it)->gameFlags & gameFlags))
- 			(*it)->Poll();
- 	}
-+	if (game && game->name == "dirtdvls")
-+		steering->value = DirtDevilsRallySteering(steering->value);
- 	return true;
- }
++  static float ReadFloat(CModel3 &board, UINT32 address) {
++    const UINT32 bits = board.Read32(address);
++    float value;
++    std::memcpy(&value, &bits, sizeof(value));
++    return value;
++  }
++
++  static double Assistance(CModel3 &board) {
++    const UINT32 car = board.Read32(0x224260);
++    if (car < 0x200000 || car > 0x800000 - 0x5b0 || (car & 3) || board.Read8(car + 0x10) != 1)
++      return 0.0;
++
++    // PPC 0x1A5F4 converts the arcade's smoothed forward speed to km/h.
++    const double speed = std::abs(ReadFloat(board, car + 0x33c)) * 21.6;
++    const double longitudinal = std::abs(ReadFloat(board, car + 0x2fc));
++    const double lateral = std::abs(ReadFloat(board, car + 0x2f4));
++    if (!std::isfinite(speed) || !std::isfinite(longitudinal) || !std::isfinite(lateral))
++      return 0.0;
++
++    const double fast = std::clamp((speed - 45.0) / 105.0, 0.0, 1.0);
++    const double slide = std::clamp((lateral / std::max(1.0, longitudinal) - 0.08) / 0.32, 0.0, 1.0);
++    // The stock chassis has already applied the current surface and tire forces.
++    // A parked car or a small sideways nudge should not activate slide assistance.
++    const double moving = std::clamp((speed - 15.0) / 35.0, 0.0, 1.0);
++    unsigned grounded = 0;
++    for (unsigned wheel = 0; wheel < 4; ++wheel) {
++      // PPC 0x17C2C treats 3 as airborne on this wheel.
++      if (board.Read32(car + 0x58 + 12 * wheel) != 3) ++grounded;
++    }
++    return 0.20 * fast + 0.28 * moving * slide * (grounded / 4.0);
++  }
++
++public:
++  UINT16 Update(CModel3 &board, UINT16 raw) {
++    constexpr int center = 0x80;
++    constexpr int lock = 0x50;
++    constexpr double deadZone = 3000.0 / 32767.0;
++    const int offset = static_cast<int>(raw) - center;
++    const double travel = std::abs(offset) / (offset < 0 ? 128.0 : 127.0);
++    const double x = std::max(0.0, (travel - deadZone) / (1.0 - deadZone));
++    m_assist += 0.16 * (Assistance(board) - m_assist);
++    const double response = x * x * (0.65 + 0.35 * x) * (1.0 - m_assist * (1.0 - x));
++    const int magnitude = static_cast<int>(std::lround(lock * response));
++    const int target = offset < 0 ? -magnitude : magnitude;
++    // Centre and countersteer promptly; keep full mechanical lock on both sides.
++    const bool returning = m_angle * target < 0 || magnitude < std::abs(m_angle);
++    const int limit = returning ? 14 : 8 - static_cast<int>(std::lround(4.0 * m_assist));
++    const int delta = target - m_angle;
++    const int step = std::min(limit, static_cast<int>(std::lround(0.90 * std::abs(delta))));
++    m_angle += delta < 0 ? -step : step;
++    return static_cast<UINT16>(center + m_angle);
++  }
++};
++
++#endif
+diff --git a/Src/OSD/SDL/Main.cpp b/Src/OSD/SDL/Main.cpp
+index e00b05d..e1bad39 100644
+--- a/Src/OSD/SDL/Main.cpp
++++ b/Src/OSD/SDL/Main.cpp
+@@ -96,6 +96,7 @@
+ #include "Graphics/New3D/New3D.h"
+ #include "Model3/IEmulator.h"
+ #include "Model3/Model3.h"
++#include "DirtDevilsSteering.h"
+ #include "Pro1000/Pro1000.h"
+ #include "Network/NetServer.h"
+ #include "Graphics/Pro1000Render2D.h"
+@@ -984,6 +985,8 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
+   unsigned    fpsFramesElapsed;
+   bool        gameHasLightguns = false;
+   bool        quit = false;
++  DirtDevilsSteering dirtSteering;
++  CModel3 *steeringBoard = game.name == "dirtdvls" ? dynamic_cast<CModel3 *>(Emu) : nullptr;
+   bool        paused = false;
+   bool        dumpTimings = false;
  
+@@ -1101,6 +1104,9 @@ int Supermodel(const Game &game, ROMSet *rom_set, IEmulator *Emu, CInputs *Input
+     if (!Inputs->Poll(&game, xOffset, yOffset, xRes, yRes))
+       quit = true;
+ 
++    if (steeringBoard && !paused)
++      Inputs->steering->value = dirtSteering.Update(*steeringBoard, Inputs->steering->value);
++
+     // Render if paused, otherwise run a frame
+     if (paused)
+       Emu->RenderFrame();

@@ -17,6 +17,17 @@ if [[ $(git -C hardware rev-parse HEAD) != "$revision" ]]; then
     echo "The hardware checkout must be at $revision." >&2
     exit 1
 fi
+# Older builds shaped the ADC inside Inputs::Poll. Remove that exact published
+# edit when upgrading, so the race-aware curve is applied only once.
+input_source=Src/Inputs/Inputs.cpp
+if grep -q 'DirtDevilsRallySteering' "hardware/$input_source"; then
+    if [[ $(git hash-object --no-filters "hardware/$input_source") != a3394c7f27d37bb69f92e968ed416234689836c1 ]]; then
+        echo "The previous steering filter has local edits in hardware/$input_source. Merge those edits before rebuilding." >&2
+        exit 1
+    fi
+    git -C hardware show "$revision:$input_source" > "hardware/$input_source.stock"
+    mv -- "hardware/$input_source.stock" "hardware/$input_source"
+fi
 for patch in rally-steering.patch visual-menus.patch cabinet-autosave.patch; do
     if git -C hardware apply --reverse --check "../$patch" 2>/dev/null; then
         continue
